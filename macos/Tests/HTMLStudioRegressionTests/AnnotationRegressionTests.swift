@@ -61,18 +61,30 @@ extension DocumentRegressionTests {
         #expect((try await web.evaluateJavaScript("document.querySelector('[data-html-studio-comment]').hasAttribute('title')")) as? Bool == false)
         let snapshot = try #require(try await web.evaluateJavaScript("window.__HTMLStudioEditor.snapshot()") as? String)
         #expect(!snapshot.contains("comment-visibility"))
-        doc.updateHTML(snapshot)
-        let file = root.appendingPathComponent("comments.html");try doc.save(as: file)
-        #expect(try String(contentsOf: file).contains("data-html-studio-note=\""))
-        doc.designController.loadHTMLImmediately(snapshot, baseURL: nil)
-        for _ in 0..<120 { if doc.designController.isReady { break };try await Task.sleep(nanoseconds: 25_000_000) }
+        // This snapshot came from WebKit. Treating it as source input also
+        // schedules a delayed second navigation, invalidating the next selection.
+        doc.updateHTMLFromDesign(snapshot)
+        let file = root.appendingPathComponent("comments.html")
+        try doc.save(as: file)
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        #expect(saved.contains("data-html-studio-note=\""))
+        doc.designController.loadHTMLImmediately(saved, baseURL: doc.baseURL)
+        for _ in 0..<200 {
+            if doc.designController.isReady && !web.isLoading { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        try #require(doc.designController.isReady && !web.isLoading)
         let list = try #require(try await web.evaluateJavaScript("window.__HTMLStudioEditor.commentsList()") as? [[String: String]])
         #expect(list.count == 1);#expect(list.first?["note"] == updatedNote);#expect(list.first?["index"] == "1")
-        _ = try await web.evaluateJavaScript("""
+        let paragraph = try await web.evaluateJavaScript("""
+        document.body.focus();
         var range = document.createRange();range.setStart(document.querySelector('#paragraph').firstChild,2);range.collapse(true);
         window.getSelection().removeAllRanges();window.getSelection().addRange(range);
-        window.__HTMLStudioEditor.saveSelection();window.__HTMLStudioEditor.prepareComment();window.__HTMLStudioEditor.addComment('整段批注');
+        window.__HTMLStudioEditor.saveSelection();window.__HTMLStudioEditor.prepareComment();
         """)
+        try #require(paragraph as? String == "整段文字")
+        let inserted = try await web.evaluateJavaScript("window.__HTMLStudioEditor.addComment('整段批注')")
+        try #require(inserted as? Bool == true)
         #expect((try await web.evaluateJavaScript("document.querySelector('#paragraph [data-html-studio-comment]').textContent")) as? String == "整段文字")
         #expect((try await web.evaluateJavaScript("window.__HTMLStudioEditor.commentsList().map(item => item.index).join(',')")) as? String == "1,2")
         _ = try await web.evaluateJavaScript("window.__HTMLStudioEditor.removeComment(window.__HTMLStudioEditor.commentsList()[0].id)")

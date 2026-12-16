@@ -14,7 +14,8 @@ async function createMain(argumentsList, hasLock = true) {
   const handlers = new Map();
   const windows = [];
   class BrowserWindow {
-    constructor() {
+    constructor(options) {
+      this.shown = options.show !== false;
       this.events = new EventEmitter();
       this.webContents = new EventEmitter();
       this.webContents.send = (...args) => { this.messages.push(args); };
@@ -22,7 +23,7 @@ async function createMain(argumentsList, hasLock = true) {
       this.fullScreen = false;
       windows.push(this);
     }
-    loadFile() {}
+    async loadFile() {}
     on(name, handler) { this.events.on(name, handler); }
     close() { this.events.emit("close", { preventDefault: () => {} }); }
     isDestroyed() { return false; }
@@ -30,7 +31,7 @@ async function createMain(argumentsList, hasLock = true) {
     setFullScreen(value) { this.fullScreen = value; }
     isMinimized() { return true; }
     restore() { this.restored = true; }
-    show() {}
+    show() { this.shown = true; }
     focus() { this.focused = true; }
     static getAllWindows() { return windows; }
   }
@@ -57,6 +58,13 @@ async function main() {
     assert.equal(startup.files.length, 1);
     assert.equal(startup.files[0].content, "<h1>指定文件</h1>");
     const window = windows[0];
+    assert.equal(window.shown, false, "读完文件后还应等待编辑器就绪");
+    app.emit("second-instance", null, ["HTMLStudio.exe", first], root);
+    const ready = () => handlers.get("window:ready")({ sender: window.webContents });
+    assert.equal((await ready())[0].filePath, first);
+    assert.equal(window.shown, false, "初始化期间再次打开不能提前显示窗口");
+    assert.equal((await ready()).length, 0);
+    assert.ok(window.shown);
     app.emit("second-instance", null, ["HTMLStudio.exe", second], root);
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.equal(window.messages[0][0], "open-files");

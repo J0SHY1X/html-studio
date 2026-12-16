@@ -3,13 +3,15 @@ import SwiftUI
 
 struct DesignToolbar: View {
     @ObservedObject var controller: DesignEditorController
-    @Binding var isEditable: Bool
     let onInsertComponent: (HTMLComponentKind) -> Void
 
     @State private var selectedFont = "PingFang SC"
     @State private var selectedSize = 16
     @State private var selectedBlock = "p"
-
+    @State private var pagePalette = false
+    @State private var tablePalette = false
+    @State private var pageColor = "#FFFFFF"
+    @State private var tableColor = "#FFFFFF"
     private let fonts = [
         "PingFang SC",
         "Songti SC",
@@ -24,351 +26,255 @@ struct DesignToolbar: View {
     private let sizes = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72]
 
     var body: some View {
-        VStack(spacing: 3) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    Label("可视化页面", systemImage: "square.and.pencil")
-                        .font(.caption)
-                        .fontWeight(.medium)
-
-                    Picker("页面模式", selection: $isEditable) {
-                        Text("直接编辑").tag(true)
-                        Text("交互预览").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 168)
-                    .onChange(of: isEditable) { value in
-                        controller.setEditable(value)
-                    }
-                    .help("直接编辑可修改文字和格式；交互预览用于点击链接和运行页面脚本")
-
-                    Text(isEditable ? "可修改文字与格式" : "可操作链接与脚本")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .fixedSize()
-
-                    groupDivider
-
-                    Picker("字体", selection: $selectedFont) {
-                        ForEach(fonts, id: \.self) { font in
-                            Text(font).tag(font)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 128)
-                    .onChange(of: selectedFont) { font in
-                        controller.execute("fontName", value: font)
-                    }
-                    .help("字体")
-
-                    Picker("字号", selection: $selectedSize) {
-                        ForEach(sizes, id: \.self) { size in
-                            Text("\(size)").tag(size)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 58)
-                    .onChange(of: selectedSize) { size in
-                        controller.setFontSize(size)
-                    }
-                    .help("字号")
-
-                    groupDivider
-
-                    commandButton("bold", icon: "bold", help: "粗体")
-                    commandButton("italic", icon: "italic", help: "斜体")
-                    commandButton("underline", icon: "underline", help: "下划线")
-                    commandButton("strikeThrough", icon: "strikethrough", help: "删除线")
-
-                    SimpleColorPaletteButton(
-                        title: "文字颜色",
-                        systemImage: "textformat",
-                        paletteID: "text",
-                        colors: EditorColorPalette.text,
-                        initialColor: "#111827"
-                    ) { color in
-                        if let color { controller.execute("foreColor", value: color) }
-                    }
-
-                    HighlighterTool(controller: controller)
-
-                    groupDivider
-
-                    commandLabelButton(
-                        "undo",
-                        title: "撤销",
-                        icon: "arrow.uturn.backward",
-                        help: "撤销页面编辑"
-                    )
-                    commandLabelButton(
-                        "redo",
-                        title: "重做",
-                        icon: "arrow.uturn.forward",
-                        help: "重做页面编辑"
-                    )
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 2) {
+                textTools(showLabels: true)
+                StudioDivider()
+                paragraphTools
+                StudioDivider()
+                insertTools
+            }.fixedSize()
+            HStack(spacing: 2) {
+                textTools(showLabels: false)
+                StudioDivider()
+                paragraphTools
+                StudioDivider()
+                insertTools
+            }.fixedSize()
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 2) { textTools(showLabels: true) }
+                HStack(spacing: 2) {
+                    paragraphTools
+                    StudioDivider()
+                    insertTools
                 }
-                .padding(.horizontal, 8)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    Picker("段落", selection: $selectedBlock) {
-                        Text("正文").tag("p")
-                        Text("标题 1").tag("h1")
-                        Text("标题 2").tag("h2")
-                        Text("标题 3").tag("h3")
-                        Text("标题 4").tag("h4")
-                        Text("引用").tag("blockquote")
-                        Text("预格式文本").tag("pre")
+            }.fixedSize()
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 2) { textTools(showLabels: false) }
+                HStack(spacing: 4) {
+                    blockPicker
+                    Menu("对齐") {
+                        Button("左对齐") { controller.execute("justifyLeft") }
+                        Button("居中") { controller.execute("justifyCenter") }
+                        Button("右对齐") { controller.execute("justifyRight") }
+                        Button("两端对齐") { controller.execute("justifyFull") }
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 96)
-                    .onChange(of: selectedBlock) { block in
-                        controller.execute("formatBlock", value: block)
+                    Menu("列表") {
+                        Button("项目符号列表") { controller.execute("insertUnorderedList") }
+                        Button("编号列表") { controller.execute("insertOrderedList") }
+                        Button("减少缩进") { controller.execute("outdent") }
+                        Button("增加缩进") { controller.execute("indent") }
                     }
-                    .help("段落和标题样式")
-
-                    commandButton("insertParagraph", icon: "paragraphsign", help: "插入新段落")
-
-                    groupDivider
-
-                    commandButton("justifyLeft", icon: "text.alignleft", help: "左对齐")
-                    commandButton("justifyCenter", icon: "text.aligncenter", help: "居中")
-                    commandButton("justifyRight", icon: "text.alignright", help: "右对齐")
-                    commandButton("justifyFull", icon: "text.justify", help: "两端对齐")
-
-                    groupDivider
-
-                    commandButton(
-                        "insertUnorderedList",
-                        icon: "list.bullet",
-                        help: "项目符号列表"
-                    )
-                    commandButton(
-                        "insertOrderedList",
-                        icon: "list.number",
-                        help: "编号列表"
-                    )
-                    commandButton("outdent", icon: "decrease.indent", help: "减少缩进")
-                    commandButton("indent", icon: "increase.indent", help: "增加缩进")
-
-                    groupDivider
-
-                    Button {
-                        onInsertComponent(.link)
-                    } label: {
-                        Image(systemName: "link")
-                    }
-                    .help("插入链接")
-
-                    Button {
-                        controller.execute("unlink")
-                    } label: {
-                        Image(systemName: "link.badge.minus")
-                    }
-                    .help("移除链接")
-
-                    Button {
-                        onInsertComponent(.image)
-                    } label: {
-                        Image(systemName: "photo")
-                    }
-                    .help("插入图片（网址或本地图片）")
-
-                    Menu {
-                        Button("复制当前页到后面") {
-                            controller.pageAction(.duplicateCurrent)
-                        }
-                        Button("在当前页后新增空白页") {
-                            controller.pageAction(.insertBlankAfter)
-                        }
-                        Button("从光标处拆分为两页") {
-                            controller.pageAction(.splitCurrent)
-                        }
-
-                        Divider()
-
-                        Button("清除页面底色") {
-                            controller.setPageBackgroundColor(nil)
-                        }
-                    } label: {
-                        Label("页面", systemImage: "doc.on.doc")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help("复制、新增、拆分页面或清除页面底色")
-
-                    SimpleColorPaletteButton(
-                        title: "页面底色",
-                        systemImage: "doc.fill",
-                        paletteID: "page-background",
-                        colors: EditorColorPalette.surface,
-                        initialColor: "#FFFFFF",
-                        clearTitle: "恢复原页面底色"
-                    ) { color in
-                        controller.setPageBackgroundColor(color)
-                    }
-
-                    Menu {
-                        Button("插入 2 × 2 表格") {
-                            controller.insertTable(rows: 2, columns: 2)
-                        }
-                        Button("插入 3 × 3 表格") {
-                            controller.insertTable(rows: 3, columns: 3)
-                        }
-                        Button("插入 4 × 4 表格") {
-                            controller.insertTable(rows: 4, columns: 4)
-                        }
-
-                        Divider()
-
-                        Button("清除表格底色") {
-                            controller.setTableBackgroundColor(nil)
-                        }
-
-                        Divider()
-
-                        Button("在上方添加行") {
-                            controller.tableAction(.addRowBefore)
-                        }
-                        Button("在下方添加行") {
-                            controller.tableAction(.addRowAfter)
-                        }
-                        Button("在左侧添加列") {
-                            controller.tableAction(.addColumnBefore)
-                        }
-                        Button("在右侧添加列") {
-                            controller.tableAction(.addColumnAfter)
-                        }
-
-                        Divider()
-
-                        Button("切换首行为表头") {
-                            controller.tableAction(.toggleHeader)
-                        }
-                        Button("删除当前行") {
-                            controller.tableAction(.deleteRow)
-                        }
-                        Button("删除当前列") {
-                            controller.tableAction(.deleteColumn)
-                        }
-                        Button("删除整个表格", role: .destructive) {
-                            controller.tableAction(.deleteTable)
-                        }
-                    } label: {
-                        Label("表格", systemImage: "tablecells")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-
-                    SimpleColorPaletteButton(
-                        title: "表格底色",
-                        systemImage: "tablecells.fill",
-                        paletteID: "table-background",
-                        colors: EditorColorPalette.surface,
-                        initialColor: "#FFFFFF",
-                        clearTitle: "恢复原表格底色"
-                    ) { color in
-                        controller.setTableBackgroundColor(color)
-                    }
-
-                    Button {
-                        controller.execute("insertHorizontalRule")
-                    } label: {
-                        Image(systemName: "minus")
-                    }
-                    .help("插入分隔线")
-
-                    Button {
-                        controller.execute("removeFormat")
-                    } label: {
-                        Image(systemName: "eraser")
-                    }
-                    .help("清除文字格式")
-
-                    groupDivider
-
-                    Label(
-                        controller.statusText,
-                        systemImage: controller.isReady ? "checkmark.circle.fill" : "clock"
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(controller.isReady ? Color.secondary : Color.orange)
-                    .lineLimit(1)
+                    StudioDivider()
+                    insertTools
                 }
-                .padding(.horizontal, 8)
-            }
+            }.fixedSize()
         }
+        .menuStyle(.borderlessButton)
         .buttonStyle(.borderless)
         .controlSize(.small)
-        .padding(.vertical, 4)
+        .lineLimit(1)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor))
         .disabled(!controller.isReady)
     }
 
-    private var groupDivider: some View {
-        Divider()
-            .frame(height: 18)
-            .padding(.horizontal, 2)
-    }
-
-    private func commandButton(
-        _ command: String,
-        icon: String,
-        help: String
-    ) -> some View {
-        Button {
-            controller.execute(command)
-        } label: {
-            Image(systemName: icon)
-                .frame(width: 20, height: 18)
+    @ViewBuilder private func textTools(showLabels: Bool) -> some View {
+        Picker("字体", selection: $selectedFont) {
+            ForEach(fonts, id: \.self) { font in
+                Text(["PingFang SC": "苹方", "Songti SC": "宋体", "Heiti SC": "黑体", "Kaiti SC": "楷体"][font] ?? font).tag(font)
+            }
         }
-        .help(help)
-    }
-
-    private func commandLabelButton(
-        _ command: String,
-        title: String,
-        icon: String,
-        help: String
-    ) -> some View {
-        Button {
-            controller.execute(command)
-        } label: {
-            Label(title, systemImage: icon)
+        .labelsHidden().frame(width: 111)
+        .onChange(of: selectedFont) { controller.execute("fontName", value: $0) }
+        .help("字体")
+        Picker("字号", selection: $selectedSize) {
+            ForEach(sizes, id: \.self) { size in Text("\(size)").tag(size) }
         }
-        .help(help)
+        .labelsHidden().frame(width: 48)
+        .onChange(of: selectedSize) { controller.setFontSize($0) }
+        .help("字号")
+        StudioDivider()
+        command("bold", "bold", "粗体")
+        command("italic", "italic", "斜体")
+        command("underline", "underline", "下划线")
+        command("strikeThrough", "strikethrough", "删除线")
+        StudioDivider()
+        SimpleColorPaletteButton(
+            title: "文字颜色", showLabel: showLabels, paletteID: "text",
+            colors: EditorColorPalette.text, initialColor: "#111827"
+        ) { color in
+            if let color { controller.execute("foreColor", value: color) }
+        }
+        HighlighterTool(controller: controller, showLabel: showLabels)
+        command("removeFormat", "eraser", "清除文字格式")
     }
 
+    private var blockPicker: some View {
+        Picker("段落", selection: $selectedBlock) {
+            Text("正文").tag("p")
+            Text("标题 1").tag("h1")
+            Text("标题 2").tag("h2")
+            Text("标题 3").tag("h3")
+            Text("标题 4").tag("h4")
+            Text("引用").tag("blockquote")
+            Text("预格式文本").tag("pre")
+        }
+        .labelsHidden().frame(width: 90)
+        .onChange(of: selectedBlock) { controller.execute("formatBlock", value: $0) }
+        .help("段落和标题样式")
+    }
+
+    @ViewBuilder private var paragraphTools: some View {
+        blockPicker
+        StudioDivider()
+        alignmentTools
+        StudioDivider()
+        listTools
+    }
+
+    @ViewBuilder private var alignmentTools: some View {
+        command("justifyLeft", "text.alignleft", "左对齐")
+        command("justifyCenter", "text.aligncenter", "居中")
+        command("justifyRight", "text.alignright", "右对齐")
+        command("justifyFull", "text.justify", "两端对齐")
+    }
+
+    @ViewBuilder private var listTools: some View {
+        command("insertUnorderedList", "list.bullet", "项目符号列表")
+        command("insertOrderedList", "list.number", "编号列表")
+        command("outdent", "decrease.indent", "减少缩进")
+        command("indent", "increase.indent", "增加缩进")
+    }
+
+    @ViewBuilder private var insertTools: some View {
+        StudioButton("插入链接", icon: "link", iconOnly: true) { onInsertComponent(.link) }
+        StudioButton("插入图片", icon: "photo", iconOnly: true) { onInsertComponent(.image) }
+        Menu {
+            Button("移除链接") { controller.execute("unlink") }
+            Button("插入新段落") { controller.execute("insertParagraph") }
+            Button("插入分隔线") { controller.execute("insertHorizontalRule") }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .accessibilityLabel("更多编辑操作")
+        .help("移除链接、插入段落或分隔线")
+        .fixedSize()
+        StudioDivider()
+        pageMenu
+            .popover(isPresented: $pagePalette, arrowEdge: .bottom) {
+                ColorPalettePanel(title: "页面底色", paletteID: "page-background",
+                                  colors: EditorColorPalette.surface, clearTitle: "清除页面底色",
+                                  selectedColor: $pageColor, onApply: controller.setPageBackgroundColor)
+            }
+        tableMenu
+            .popover(isPresented: $tablePalette, arrowEdge: .bottom) {
+                ColorPalettePanel(title: "表格底色", paletteID: "table-background",
+                                  colors: EditorColorPalette.surface, clearTitle: "清除表格底色",
+                                  selectedColor: $tableColor, onApply: controller.setTableBackgroundColor)
+            }
+    }
+
+    private var pageMenu: some View {
+        Menu {
+            Button("复制当前页到后面") {
+                controller.pageAction(.duplicateCurrent)
+            }
+            Button("在当前页后新增空白页") {
+                controller.pageAction(.insertBlankAfter)
+            }
+            Button("从光标处拆分为两页") {
+                controller.pageAction(.splitCurrent)
+            }
+
+            Divider()
+
+            Button("设置页面底色…") { pagePalette = true }
+            Button("清除页面底色") {
+                controller.setPageBackgroundColor(nil)
+            }
+        } label: {
+            Label("页面", systemImage: "doc.on.doc")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("复制、新增、拆分页面或清除页面底色")
+    }
+
+    private var tableMenu: some View {
+        Menu {
+            Button("插入 2 × 2 表格") {
+                controller.insertTable(rows: 2, columns: 2)
+            }
+            Button("插入 3 × 3 表格") {
+                controller.insertTable(rows: 3, columns: 3)
+            }
+            Button("插入 4 × 4 表格") {
+                controller.insertTable(rows: 4, columns: 4)
+            }
+
+            Divider()
+
+            Button("设置表格底色…") { tablePalette = true }
+            Button("清除表格底色") {
+                controller.setTableBackgroundColor(nil)
+            }
+
+            Divider()
+
+            Button("在上方添加行") {
+                controller.tableAction(.addRowBefore)
+            }
+            Button("在下方添加行") {
+                controller.tableAction(.addRowAfter)
+            }
+            Button("在左侧添加列") {
+                controller.tableAction(.addColumnBefore)
+            }
+            Button("在右侧添加列") {
+                controller.tableAction(.addColumnAfter)
+            }
+
+            Divider()
+
+            Button("切换首行为表头") {
+                controller.tableAction(.toggleHeader)
+            }
+            Button("删除当前行") {
+                controller.tableAction(.deleteRow)
+            }
+            Button("删除当前列") {
+                controller.tableAction(.deleteColumn)
+            }
+            Button("删除整个表格", role: .destructive) {
+                controller.tableAction(.deleteTable)
+            }
+        } label: {
+            Label("表格", systemImage: "tablecells")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
+    private func command(_ name: String, _ icon: String, _ title: String) -> some View {
+        StudioButton(title, icon: icon, iconOnly: true) { controller.execute(name) }
+    }
 }
 
 private struct HighlighterTool: View {
     @ObservedObject var controller: DesignEditorController
+    let showLabel: Bool
 
     var body: some View {
         HStack(spacing: 0) {
-            Button {
+            StudioButton(controller.highlighterColor == nil ? "擦除高亮" : "荧光笔",
+                         icon: controller.highlighterColor == nil ? "eraser.fill" : "highlighter",
+                         iconOnly: !showLabel, selected: controller.isHighlighterActive,
+                         help: controller.isHighlighterActive ? "结束荧光笔涂刷" : "开始荧光笔涂刷") {
                 controller.toggleHighlighter()
-            } label: {
-                Label(
-                    controller.highlighterColor == nil ? "取消高亮" : "荧光笔",
-                    systemImage: controller.highlighterColor == nil
-                        ? "eraser.fill" : "highlighter"
-                )
-                .padding(.horizontal, 4)
-                .frame(height: 22)
-                .background(
-                    controller.isHighlighterActive
-                        ? Color.accentColor.opacity(0.18) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 4)
-                )
             }
-            .help(controller.isHighlighterActive ? "结束荧光笔涂刷" : "开始荧光笔涂刷")
-
             Menu {
                 ForEach(EditorColorPalette.highlighters) { color in
                     Button {
@@ -384,12 +290,14 @@ private struct HighlighterTool: View {
                     Label("取消颜色（擦除高亮）", systemImage: "eraser")
                 }
             } label: {
-                Image(systemName: "chevron.down")
-                    .frame(width: 16, height: 22)
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color(hexString: controller.highlighterColor ?? "") ?? .clear)
+                    .frame(width: 12, height: 12)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("选择六色荧光笔或擦除模式；选择后自动开始涂刷")
+            .help("选择六色荧光笔或擦除模式")
+            .accessibilityLabel("荧光笔颜色")
         }
         .overlay(
             RoundedRectangle(cornerRadius: 5)

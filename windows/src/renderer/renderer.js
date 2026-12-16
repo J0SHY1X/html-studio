@@ -95,7 +95,6 @@ const elements = {
   source: document.querySelector("#source-editor"),
   frame: document.querySelector("#design-frame"),
   workspace: document.querySelector("#workspace"),
-  documentName: document.querySelector("#document-name"),
   sidebarName: document.querySelector("#sidebar-name"),
   sidebarPath: document.querySelector("#sidebar-path"),
   outline: document.querySelector("#outline"),
@@ -104,6 +103,7 @@ const elements = {
   characterCount: document.querySelector("#character-count"),
   dirtyIndicator: document.querySelector("#dirty-indicator"),
   saveStatus: document.querySelector("#save-status"),
+  designTitle: document.querySelector("#design-title-label"),
   designStatus: document.querySelector("#design-status"),
   editToggle: document.querySelector("#edit-toggle"),
   toast: document.querySelector("#toast"),
@@ -156,6 +156,7 @@ let embeddedComponentImage = null;
 const workspaceState = {
   documents: [],
   recoveryDocuments: [],
+  placeholderId: null,
   selectedDocumentId: null,
   lastUserDocumentId: null,
   activeEditor: "design",
@@ -270,7 +271,7 @@ function showToast(message) {
 
 function updateAutoSaveUI() {
   const label = autoSaveIntervals.get(autoSaveSeconds) || "关闭";
-  elements.autoSaveToggle.textContent = `自动保存：${label} ▾`;
+  elements.autoSaveToggle.title = `自动保存：${label}`;
   elements.autoSaveStatus.textContent = `自动保存：${label}`;
   elements.autoSaveMenu.querySelectorAll("[data-autosave-seconds]").forEach((button) => {
     button.classList.toggle("selected", Number(button.dataset.autosaveSeconds) === autoSaveSeconds);
@@ -384,11 +385,12 @@ function updateDocumentInfo() {
   const documentValue = activeDocument();
   if (!documentValue) return;
   const name = fileName(documentValue);
-  elements.documentName.textContent = name;
+  elements.sidebarName.title = name;
   elements.sidebarName.textContent = name;
   elements.sidebarPath.textContent = isGuide(documentValue)
     ? "内置说明 · 可关闭"
     : (documentValue.filePath || "尚未保存");
+  elements.sidebarPath.title = elements.sidebarPath.textContent;
   elements.editToggle.checked = !isGuide(documentValue) && documentValue.editEnabled;
 }
 
@@ -493,6 +495,13 @@ function renderTabs() {
     tab.append(selectButton, closeButton);
     elements.tabList.appendChild(tab);
   });
+  const selected = elements.tabList.querySelector(".document-tab.active");
+  if (selected) {
+    const bounds = elements.tabList.getBoundingClientRect();
+    const active = selected.getBoundingClientRect();
+    if (active.left < bounds.left) elements.tabList.scrollLeft += active.left - bounds.left;
+    else if (active.right > bounds.right) elements.tabList.scrollLeft += active.right - bounds.right;
+  }
 }
 
 function applyHTML(value, options = {}) {
@@ -606,6 +615,21 @@ function selectDocument(documentValue) {
   persistWorkspace();
 }
 
+function makePlaceholder() {
+  const documentValue = createDocument();
+  workspaceState.placeholderId = documentValue.id;
+  workspaceState.documents = [documentValue];
+  workspaceState.selectedDocumentId = documentValue.id;
+  workspaceState.lastUserDocumentId = documentValue.id;
+  return documentValue;
+}
+
+function hasPlaceholder() {
+  const [first] = workspaceState.documents;
+  return workspaceState.documents.length === 1 && first.id === workspaceState.placeholderId &&
+    !first.filePath && !first.dirty && !first.isComposing && !first.visualCaptureTimer && first.html === starterHTML;
+}
+
 async function closeDocument(documentValue) {
   if (!documentValue) return;
   if (documentValue === activeDocument()) flushDesignCapture(documentValue);
@@ -639,10 +663,7 @@ function removeDocument(documentValue) {
       workspaceState.documents.find((item) => !isGuide(item))?.id || null;
   }
   if (!workspaceState.documents.length) {
-    const replacement = createDocument();
-    workspaceState.documents.push(replacement);
-    workspaceState.selectedDocumentId = replacement.id;
-    workspaceState.lastUserDocumentId = replacement.id;
+    const replacement = makePlaceholder();
     initializeHistory(replacement, "创建文档", "文件");
   } else if (workspaceState.selectedDocumentId === documentValue.id) {
     const replacement = workspaceState.documents.find((item) => (
@@ -714,7 +735,7 @@ function renderPreview() {
   if (state.isComposing) return;
   state.savedRange = null;
   state.activePage = null;
-  elements.designStatus.textContent = "正在重新渲染…";
+  elements.designStatus.textContent = "正在加载…";
   elements.frame.srcdoc = injectEditorSupport(state.html);
 }
 
@@ -744,11 +765,10 @@ function setDesignEditable() {
   frameDocument.body.spellcheck = editable;
   frameDocument.body.dataset.htmlStudioEditing = editableValue;
   frameDocument.body.dataset.htmlStudioHighlighter = state.highlighterActive ? "true" : "false";
-  elements.designStatus.textContent = isGuide()
-    ? "使用说明（只读）"
-    : (editable
-      ? "可直接编辑；右键支持剪贴板、底色、段落、表格和页面操作"
-      : "只读预览（页面脚本为安全起见保持禁用）");
+  document.body.classList.toggle("readonly-preview", !editable);
+  elements.designTitle.textContent = isGuide() ? "使用说明" : (editable ? "可视化编辑" : "只读预览");
+  elements.designStatus.textContent = "";
+  elements.designTitle.title = editable ? "右键可编辑文字、表格和页面" : "只读预览，页面脚本已禁用";
   if (editable && changed && !state.isComposing) repairSelection();
 }
 
@@ -1001,6 +1021,8 @@ function updateHighlighterUI() {
   const color = state.highlighterColor || "#FFF3A3";
   const erasing = color === "transparent";
   const main = document.querySelector("#highlighter-toggle");
+  main.title = (active ? "停用" : "启用") + (erasing ? "擦除高亮" : "荧光笔");
+  main.setAttribute("aria-label", main.title);
   main.classList.toggle("active", active);
   main.setAttribute("aria-pressed", String(active));
   document.querySelector("#highlighter-label").textContent = erasing ? "擦除高亮" : "荧光笔";
@@ -1110,24 +1132,6 @@ function positionColorPanel(toggle, panel) {
     : Math.max(8, rect.top - panelHeight - 5);
   panel.style.left = `${left}px`;
   panel.style.top = `${top}px`;
-  panel.style.marginTop = "0";
-}
-
-function positionToolbarMenu(details) {
-  if (!details?.open) return;
-  const summary = details.querySelector("summary");
-  const panel = details.querySelector(".table-menu-panel,.toolbar-menu-panel");
-  if (!summary || !panel) return;
-  const rect = summary.getBoundingClientRect();
-  const width = panel.getBoundingClientRect().width || 200;
-  const height = Math.min(
-    panel.getBoundingClientRect().height || 320,
-    window.innerHeight - 16
-  );
-  panel.style.left = `${Math.max(8, Math.min(window.innerWidth - width - 8, rect.left))}px`;
-  panel.style.top = `${rect.bottom + height <= window.innerHeight - 8
-    ? rect.bottom + 4
-    : Math.max(8, rect.top - height - 4)}px`;
   panel.style.marginTop = "0";
 }
 
@@ -2075,6 +2079,7 @@ function showGuide() {
 }
 
 async function newDocument() {
+  flushDesignCapture();
   const documentValue = createDocument();
   workspaceState.documents.push(documentValue);
   workspaceState.selectedDocumentId = documentValue.id;
@@ -2093,21 +2098,25 @@ async function openDocument() {
   }
 }
 
-async function openDocumentResults(results) {
+function findOpenFile(filePath) {
+  const normalized = filePath.toLowerCase();
+  return workspaceState.documents.find(item => item.filePath?.toLowerCase() === normalized);
+}
+
+async function openDocumentResults(results, startupImports = null) {
   if (!Array.isArray(results) || !results.length) return;
-  let lastDocument = null;
-  const importedDocuments = [];
+  const pending = [];
+  const paths = new Map();
   for (const result of results) {
     if (result.error) {
       showToast(`打开失败：${result.error}`);
       continue;
     }
     const isMarkdown = [".md", ".markdown"].includes(result.extension);
-    const existing = !isMarkdown && workspaceState.documents.find((documentValue) => (
-      documentValue.filePath?.toLowerCase() === result.filePath.toLowerCase()
-    ));
+    const key = result.filePath.toLowerCase();
+    const existing = paths.get(key) || (!isMarkdown && findOpenFile(result.filePath));
     if (existing) {
-      lastDocument = existing;
+      pending.push(existing);
       continue;
     }
     const html = isMarkdown
@@ -2123,22 +2132,37 @@ async function openDocumentResults(results) {
       dirty: isMarkdown,
       savedHTML: isMarkdown ? "" : html
     });
-    workspaceState.documents.push(documentValue);
-    if (isMarkdown) importedDocuments.push(documentValue);
-    lastDocument = documentValue;
     await initializeHistory(
       documentValue,
       isMarkdown ? "导入 Markdown 文件" : "打开 HTML 文件",
       "文件"
     );
+    paths.set(key, documentValue);
+    pending.push(documentValue);
   }
-  if (lastDocument) {
-    workspaceState.selectedDocumentId = lastDocument.id;
-    workspaceState.lastUserDocumentId = lastDocument.id;
-    refreshActiveDocument();
-    persistWorkspace();
-    showToast(results.length > 1 ? `已在标签页中打开 ${results.length} 个文件。` : "文件已在新标签页中打开。");
+  if (!pending.length) return;
+
+  // Publish the entire selection together. During the history reads the user
+  // may have typed in the starter tab or opened one of the same files.
+  flushDesignCapture();
+  let lastDocument;
+  const importedDocuments = [];
+  for (const item of pending) {
+    lastDocument = (item.filePath && findOpenFile(item.filePath)) || item;
+    if (workspaceState.documents.includes(lastDocument)) continue;
+    if (hasPlaceholder()) workspaceState.documents = [lastDocument];
+    else workspaceState.documents.push(lastDocument);
+    workspaceState.placeholderId = null;
+    if (!lastDocument.filePath) importedDocuments.push(lastDocument);
   }
+  workspaceState.selectedDocumentId = lastDocument.id;
+  workspaceState.lastUserDocumentId = lastDocument.id;
+  refreshActiveDocument();
+  if (startupImports) startupImports.push(...importedDocuments);
+  else await offerHTMLSave(importedDocuments);
+}
+
+async function offerHTMLSave(importedDocuments) {
   for (const imported of importedDocuments) {
     if (await window.htmlStudioAPI.confirmMarkdownImport(fileName(imported))) {
       selectDocument(imported);
@@ -2336,9 +2360,9 @@ async function printDocument() {
     return;
   }
   flushDesignCapture();
-  const originalLabel = elements.printButton.textContent;
+  const originalLabel = elements.printButton.title;
   elements.printButton.disabled = true;
-  elements.printButton.textContent = "准备打印…";
+  elements.printButton.title = "准备打印…";
   try {
     const result = await window.htmlStudioAPI.printHTML({
       content: state.html,
@@ -2348,7 +2372,7 @@ async function printDocument() {
   } catch (error) {
     showToast(`打印失败：${error.message}`);
   } finally {
-    elements.printButton.textContent = originalLabel;
+    elements.printButton.title = originalLabel;
     updateDocumentControls();
   }
 }
@@ -2435,6 +2459,7 @@ function applyWorkspaceMode(mode) {
   elements.workspace.className = `workspace mode-${mode}`;
   document.querySelectorAll("[data-mode]").forEach((button) => {
     button.classList.toggle("active", button.dataset.mode === mode);
+    button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
   });
   updatePageZoom();
 }
@@ -2445,6 +2470,7 @@ function setWorkspaceMode(mode) {
     ? mode
     : "split";
   applyWorkspaceMode(workspaceState.mode);
+  if (workspaceState.mode !== "split") activateEditorSurface(workspaceState.mode);
 }
 
 function clearFindState() {
@@ -2876,6 +2902,9 @@ elements.frame.addEventListener("load", () => {
   frameDocument.addEventListener("pointerdown", (event) => {
     activateEditorSurface("design");
     markActivePage(event.target);
+    setConversionMenu(false);
+    closeColorPanels();
+    setAutoSaveMenu(false);
     hideContextMenu();
   }, true);
   frameDocument.addEventListener("pointerup", () => {
@@ -2999,11 +3028,6 @@ document.querySelectorAll("[data-table-insert]").forEach((button) => {
     elements.tableMenu.open = false;
   });
 });
-[elements.pageMenu, elements.tableMenu].forEach((details) => {
-  details.addEventListener("toggle", () => {
-    if (details.open) queueMicrotask(() => positionToolbarMenu(details));
-  });
-});
 document.querySelectorAll("[data-table-action]").forEach((button) => {
   button.addEventListener("click", () => {
     tableAction(button.dataset.tableAction);
@@ -3052,6 +3076,7 @@ document.querySelector("#context-table-background-color").addEventListener("chan
 elements.editToggle.addEventListener("change", () => {
   state.editEnabled = elements.editToggle.checked;
   setDesignEditable();
+  renderComments();
   updateFindControls();
   persistWorkspace();
 });
@@ -3066,14 +3091,13 @@ document.querySelector("#open-button").addEventListener("click", openDocument);
 document.querySelector("#save-button").addEventListener("click", () => saveDocument(false));
 elements.autoSaveToggle.addEventListener("click", (event) => {
   event.stopPropagation();
-  elements.autoSaveMenu.hidden = !elements.autoSaveMenu.hidden;
-  elements.autoSaveToggle.setAttribute("aria-expanded", String(!elements.autoSaveMenu.hidden));
+  setConversionMenu(false);
+  setAutoSaveMenu(elements.autoSaveMenu.hidden);
 });
 elements.autoSaveMenu.addEventListener("click", (event) => {
   const button = event.target.closest("[data-autosave-seconds]");
   if (!button) return;
-  elements.autoSaveMenu.hidden = true;
-  elements.autoSaveToggle.setAttribute("aria-expanded", "false");
+  setAutoSaveMenu(false);
   configureAutoSave(button.dataset.autosaveSeconds);
 });
 elements.undoButton.addEventListener("mousedown", (event) => event.preventDefault());
@@ -3200,7 +3224,7 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
-function restoreWorkspace(externalLaunch = false) {
+function loadRecoverableDrafts() {
   let restored = null;
   try {
     restored = JSON.parse(localStorage.getItem(workspaceStorageKey) || "null");
@@ -3214,10 +3238,6 @@ function restoreWorkspace(externalLaunch = false) {
   if (legacy?.dirty && typeof legacy.html === "string" && !drafts.some(item=>item.html===legacy.html)) drafts.push(legacy);
   workspaceState.recoveryDocuments = drafts.filter(item => item.dirty).map(createDocument);
   document.querySelector("#recover-drafts").hidden = !workspaceState.recoveryDocuments.length;
-  workspaceState.documents = externalLaunch ? [] : [createDocument()];
-  workspaceState.selectedDocumentId = workspaceState.documents[0]?.id || null;
-  workspaceState.lastUserDocumentId = workspaceState.selectedDocumentId;
-
 }
 
 const commentsPanel = document.querySelector("#comments-panel");
@@ -3274,9 +3294,9 @@ function showComments(show) {
 function toggleOutline(show) {
   document.body.classList.toggle("outline-collapsed",!show);
   const button=document.querySelector("#toggle-sidebar");
-  button.textContent=show ? "◀ 大纲" : "▶ 大纲";
   button.title=show ? "向左折叠大纲" : "展开大纲";
   button.setAttribute("aria-expanded",String(show));
+  button.setAttribute("aria-label",button.title);
 }
 document.querySelector("#toggle-sidebar").onclick=()=>toggleOutline(document.body.classList.contains("outline-collapsed"));
 document.querySelector("#collapse-sidebar").onclick=()=>toggleOutline(false);
@@ -3304,6 +3324,10 @@ document.querySelector("#comment-form").onsubmit=event=>{
   if (!result) {const error=document.querySelector("#comment-error");error.textContent=editing ? "批注可能已被删除，请关闭窗口后重试。" : "请选择尚未批注的文字或段落，并填写批注内容。";error.hidden=false;return;}
   commentDialog.close();workspaceState.activeEditor="design";captureDesignHTML(editing ? "编辑批注" : "添加批注");showComments(true);
 };
+function setAutoSaveMenu(show) {
+  elements.autoSaveMenu.hidden = !show;
+  elements.autoSaveToggle.setAttribute("aria-expanded", String(show));
+}
 const conversionMenu=document.querySelector("#conversion-menu");
 const conversionToggle=document.querySelector("#conversion-toggle");
 function setConversionMenu(show) {
@@ -3314,12 +3338,20 @@ conversionMenu.addEventListener("click",event=>{if(event.target.closest("button"
 document.addEventListener("click",event=>{if(!event.target.closest(".conversion-dropdown"))setConversionMenu(false);});
 document.addEventListener("click",event=>{
   if (!event.target.closest(".autosave-dropdown")) {
-    elements.autoSaveMenu.hidden=true;
-    elements.autoSaveToggle.setAttribute("aria-expanded","false");
+    setAutoSaveMenu(false);
   }
 });
 document.addEventListener("keydown",event=>{
-  if(event.key==="Escape" && !conversionMenu.hidden){setConversionMenu(false);conversionToggle.focus();}
+  if (event.key === "Escape") {
+    if (!conversionMenu.hidden || !elements.autoSaveMenu.hidden || document.querySelector(".color-palette-panel:not([hidden])")) {
+      event.stopPropagation();
+      if (!conversionMenu.hidden) conversionToggle.focus();
+      if (!elements.autoSaveMenu.hidden) elements.autoSaveToggle.focus();
+      setConversionMenu(false);
+      setAutoSaveMenu(false);
+      closeColorPanels();
+    }
+  }
   if(event.key==="ArrowDown" && event.target===conversionToggle){event.preventDefault();setConversionMenu(true);conversionMenu.querySelector("button").focus();}
   if(event.target.closest("#conversion-menu") && ["ArrowDown","ArrowUp"].includes(event.key)) {
     event.preventDefault();const buttons=[...conversionMenu.querySelectorAll("button")];buttons[(buttons.indexOf(event.target)+(event.key==="ArrowDown"?1:buttons.length-1))%buttons.length].focus();
@@ -3334,31 +3366,40 @@ document.querySelector("#recover-drafts").onclick=async()=>{
   if(restored){selectDocument(restored);renderTabs();persistWorkspace();}
 };
 
-let workspaceInitialized = false;
 let externalOpenQueue = Promise.resolve();
-const pendingExternalFiles = [];
 window.htmlStudioAPI.onOpenFiles((files) => {
-  if (!workspaceInitialized) pendingExternalFiles.push(files);
-  else externalOpenQueue = externalOpenQueue.then(() => openDocumentResults(files));
+  externalOpenQueue = externalOpenQueue
+    .then(() => openDocumentResults(files))
+    .catch(error => showToast('打开失败：' + error.message));
 });
 
 async function initializeWorkspace() {
-  const startup = await window.htmlStudioAPI.startupFiles();
-  restoreWorkspace(startup.externalLaunch);
+  const imports = [];
+  loadRecoverableDrafts();
   initializeColorTools();
-  if (startup.externalLaunch) await openDocumentResults(startup.files);
-  if (!workspaceState.documents.length) await newDocument();
-  renderTabs();
-  refreshActiveDocument();
-  for (const documentValue of workspaceState.documents) {
-    if (!isGuide(documentValue) && !documentValue.historyKey) {
-      await initializeHistory(documentValue, documentValue.dirty ? "恢复自动草稿" : null, "文件");
+  let files;
+  try {
+    files = (await window.htmlStudioAPI.startupFiles()).files;
+  } catch (error) {
+    showToast('读取启动文件失败：' + error.message);
+  }
+  do {
+    try {
+      await openDocumentResults(files, imports);
+    } catch (error) {
+      showToast('打开失败：' + error.message);
     }
-  }
-  workspaceInitialized = true;
-  for (const files of pendingExternalFiles.splice(0)) {
-    externalOpenQueue = externalOpenQueue.then(() => openDocumentResults(files));
-  }
+    if (!workspaceState.documents.length) {
+      const blank = makePlaceholder();
+      refreshActiveDocument();
+      await initializeHistory(blank, "创建文档", "文件");
+    }
+    // Submit the selected document's frame before asking Electron to show it.
+    // Do not wait for network images or a modal Markdown prompt.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    files = await window.htmlStudioAPI.showWhenReady();
+  } while (files.length);
+  await offerHTMLSave(imports);
 }
 
 window.__HTMLStudioDiagnostics = {
@@ -3386,4 +3427,7 @@ window.addEventListener("beforeunload", () => {
   persistWorkspace();
 });
 
-initializeWorkspace().catch((error) => showToast(`启动失败：${error.message}`));
+initializeWorkspace().catch(async (error) => {
+  showToast('启动失败：' + error.message);
+  await window.htmlStudioAPI.showWhenReady();
+});

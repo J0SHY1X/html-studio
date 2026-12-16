@@ -13,6 +13,7 @@ const requiredFiles = [
   "src/renderer/styles.css",
   "src/renderer/guide.js",
   "src/renderer/renderer.js",
+  "src/renderer/toolbar.js",
   "src/renderer/converters.js",
   "src/renderer/components.js",
   "src/renderer/annotations.js",
@@ -32,7 +33,7 @@ for (const relativePath of requiredFiles) {
 const packageJSON = JSON.parse(
   fs.readFileSync(path.join(root, "package.json"), "utf8")
 );
-assert.equal(packageJSON.version, "0.3.17");
+assert.equal(packageJSON.version, "0.3.18");
 assert.equal(packageJSON.build.win.target[0].target, "nsis");
 assert.match(packageJSON.build.nsis.artifactName, /Setup/);
 assert.match(packageJSON.build.portable.artifactName, /Portable/);
@@ -44,6 +45,7 @@ for (const relativePath of [
   "src/pdf-export.js",
   "src/renderer/guide.js",
   "src/renderer/renderer.js",
+  "src/renderer/toolbar.js",
   "src/renderer/converters.js",
   "src/renderer/annotations.js"
 ]) {
@@ -74,8 +76,8 @@ assert.match(rendererHTML, /id="print-button"/);
 assert.match(rendererHTML, /src="guide\.js"/);
 assert.match(rendererHTML, /id="undo-button"/);
 assert.match(rendererHTML, /id="redo-button"/);
-assert.match(rendererHTML, />↶ 撤销</);
-assert.match(rendererHTML, />↷ 重做</);
+assert.match(rendererHTML, /data-icon="undo".*<span>撤销</);
+assert.match(rendererHTML, /data-icon="redo".*<span>重做</);
 assert.match(rendererHTML, /id="find-replace-bar"/);
 assert.match(rendererHTML, /id="replace-current"/);
 assert.match(rendererHTML, /data-context-action="findReplace"/);

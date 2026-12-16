@@ -290,10 +290,133 @@ async function checkLargeDocumentPerformanceAndColors(page) {
   assert.equal(await page.locator("#highlighter-toggle").getAttribute("aria-pressed"), "false");
 }
 
+async function checkFirstFrameAndToolbar(browser, url) {
+  const page = await browser.newPage({ viewport: { width: 1480, height: 900 } });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const name = "项目资料与修改说明（中英文对照）".repeat(3) + ".html";
+  await page.addInitScript(name => {
+    const file = {
+      filePath: "C:\\文件夹\\" + name, extension: ".html",
+      content: '<!doctype html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8">\n  <title>项目资料</title>\n</head>\n<body>\n  <h1>项目资料</h1>\n  <p>请核对以下内容。</p>\n  <h2>一、修改说明</h2>\n  <p>本次修订包含正文及附件。</p>\n</body>\n</html>'
+    };
+    const titles = [];
+    window.htmlStudioAPI = {
+      startupFiles: () => new Promise(resolve => {
+        window.finishRead = () => resolve({ externalLaunch: true, files: [file] });
+      }),
+      onOpenFiles: callback => { window.openExternal = callback; },
+      onMenuCommand: () => {},
+      setWindowTitle: async title => titles.push(title),
+      showWhenReady: async () => {
+        window.firstFrame = {
+          titles: [...titles],
+          tabs: [...document.querySelectorAll(".document-tab-select")].map(el => el.textContent),
+          name: document.querySelector("#sidebar-name").textContent,
+          source: document.querySelector("#source-editor").value
+        };
+        return [];
+      },
+      loadHistory: async ({ draftId }) => ({ key: draftId, entries: [] }),
+      appendHistory: async ({ entry }) => [entry]
+    };
+  }, name);
+  await page.goto(url);
+  assert.equal(await page.locator(".document-tab").count(), 0);
+  assert.ok(!(await page.locator("body").innerText()).includes("未命名.html"));
+  await page.evaluate(() => window.finishRead());
+  await page.waitForFunction(() => window.firstFrame);
+  const first = await page.evaluate(() => window.firstFrame);
+  assert.deepEqual(first.titles, [name + " · HTML Studio"]);
+  assert.equal(first.name, name);
+  assert.equal(first.tabs.length, 1);
+  assert.ok(first.tabs[0].includes(name));
+  assert.match(first.source, /<h1>项目资料/);
+
+  async function checkBounds() {
+    const issues = await page.evaluate(() => {
+      const errors = [];
+      const workspace = document.querySelector("#workspace").getBoundingClientRect();
+      for (const node of document.querySelectorAll(".app-header, .workspace, .design-toolbar, .pane, .pane-title, .find-row, .status-bar")) {
+        if (node.clientWidth && node.scrollWidth > node.clientWidth + 1) {
+          errors.push(node.className + " width " + node.scrollWidth + "/" + node.clientWidth);
+        }
+      }
+      for (const node of document.querySelectorAll(".app-header button, .design-toolbar :is(button,select,summary), .pane-title, .edit-toggle")) {
+        const rect = node.getBoundingClientRect();
+        if (!rect.width || !node.checkVisibility()) continue;
+        const bounds = node.closest(".workspace") ? workspace : { left: 0, right: innerWidth };
+        if (rect.left < bounds.left - 1 || rect.right > bounds.right + 1 ||
+            node.scrollHeight > node.clientHeight + 1 || (node.tagName !== "SELECT" && node.scrollWidth > node.clientWidth + 1)) {
+          errors.push((node.title || node.textContent.trim()) + " " + [rect.left, rect.right, node.clientWidth, node.scrollWidth, node.scrollHeight, node.clientHeight]);
+        }
+      }
+      return errors;
+    });
+    assert.deepEqual(issues, [], "布局越界 " + page.viewportSize().width + "px " + issues.join("; "));
+  }
+  for (const width of [1600, 1540, 1480, 1410, 1400, 1366, 1280, 1200, 1181, 1180, 1121, 1120, 1024, 980, 960]) {
+    await page.setViewportSize({ width, height: width > 1300 ? 900 : 600 });
+    await checkBounds();
+    if (process.env.HTML_STUDIO_UI_SHOTS && [1480, 980].includes(width)) {
+      await page.screenshot({ path: process.env.HTML_STUDIO_UI_SHOTS + "/windows-" + width + ".png" });
+    }
+    await page.locator("#comments-toggle").click();
+    await checkBounds();
+    await page.locator("#find-button").click();
+    await page.locator("#toggle-replace").click();
+    await checkBounds();
+    await page.locator("#table-menu summary").click();
+    const last = page.locator("[data-table-action=deleteTable]");
+    await last.scrollIntoViewIfNeeded();
+    const rect = await last.boundingBox();
+    assert.ok(rect.y > 0 && rect.y + rect.height < page.viewportSize().height && rect.x + rect.width <= width);
+    await page.keyboard.press("Escape");
+    assert.equal(await last.isVisible(), false);
+    assert.ok(await page.locator("#find-replace-bar").isVisible());
+    await page.locator("#close-find").click();
+    if (width === 980) {
+      await page.locator(".group-toggle").first().click();
+      await page.locator('[data-command="justifyRight"]').waitFor();
+      await page.keyboard.press("Escape");
+      if (process.env.HTML_STUDIO_UI_SHOTS) {
+        await page.screenshot({ path: process.env.HTML_STUDIO_UI_SHOTS + "/windows-panels.png" });
+      }
+    }
+    await page.locator("#comments-close").click();
+  }
+  await page.locator("#edit-toggle").click();
+  assert.equal(await page.locator(".design-toolbar").isVisible(), false);
+  assert.equal(await page.locator("#design-title-label").textContent(), "只读预览");
+  await page.locator("#edit-toggle").click();
+  assert.equal(await page.locator(".design-toolbar").isVisible(), true);
+  await page.locator("#source-editor").fill("<p>保留编辑</p>");
+  await page.evaluate(() => window.openExternal([{ extension: ".html", filePath: "C:\\第二份.html", content: "<h1>第二份</h1>" }]));
+  await page.locator(".document-tab.active").getByText("第二份.html").waitFor();
+  assert.equal(await page.locator(".document-tab").count(), 2);
+  await page.locator(".document-tab-select").first().click();
+  assert.equal(await page.locator("#source-editor").inputValue(), "<p>保留编辑</p>");
+  await page.evaluate(() => {
+    const files = Array.from({ length: 10 }, (_, i) => ({
+      filePath: "C:\\文档" + i + ".html", extension: ".html", content: "<p>" + i + "</p>"
+    }));
+    window.openExternal([...files, files[9]]);
+  });
+  await page.locator(".document-tab.active").getByText("文档9.html").waitFor();
+  assert.equal(await page.locator(".document-tab").count(), 12);
+  assert.ok(await page.locator(".document-tab.active").evaluate(node => {
+    const tab = node.getBoundingClientRect();
+    const list = node.parentNode.getBoundingClientRect();
+    return tab.left >= list.left - 1 && tab.right <= list.right + 1;
+  }), "多选时最后打开的标签应保持可见");
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 async function main() {
   const server = http.createServer(async (request, response) => {
     const name = path.basename(new URL(request.url, "http://localhost").pathname) || "index.html";
-    if (!["index.html", "styles.css", "guide.js", "converters.js", "components.js", "annotations.js", "renderer.js"].includes(name)) {
+    if (!["index.html", "styles.css", "guide.js", "converters.js", "components.js", "annotations.js", "toolbar.js", "renderer.js"].includes(name)) {
       response.writeHead(404).end();
       return;
     }
@@ -304,6 +427,7 @@ async function main() {
   let browser;
   try {
     browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL || "chromium", headless: true });
+    await checkFirstFrameAndToolbar(browser, "http://127.0.0.1:" + server.address().port + "/index.html");
     for (const size of [{ width: 1480, height: 900 }, { width: 980, height: 640 }]) {
       const context = await browser.newContext({ viewport: size });
       await context.addInitScript(({ markdown }) => {
@@ -314,6 +438,7 @@ async function main() {
         window.testSavedHTML = null;
         window.testImportPrompts = 0;
         window.htmlStudioAPI = {
+          showWhenReady: async () => [],
           startupFiles: async () => ({ externalLaunch: true, files: [{ extension: ".md", filePath: "C:\\docs\\测试.md", baseURL: "file:///C:/docs/", content: markdown }] }),
           confirmMarkdownImport: async () => { window.testImportPrompts += 1; return false; },
           onOpenFiles: (callback) => { window.testOpenFiles = callback; },
@@ -404,8 +529,9 @@ async function main() {
       await normalContext.addInitScript(() => {
         localStorage.setItem("htmlStudioWindowsWorkspaceV3", JSON.stringify({documents:[{id:"last-draft",html:"<p>上一次的旧稿</p>",dirty:true}]}));
         window.htmlStudioAPI = {
+          showWhenReady: async () => [],
           startupFiles: async () => ({ externalLaunch: false, files: [] }),
-          onOpenFiles: () => {}, onMenuCommand: () => {}, setWindowTitle: async () => {},
+          onOpenFiles: callback => { window.openExternal = callback; }, onMenuCommand: () => {}, setWindowTitle: async () => {},
           loadHistory: async ({ draftId }) => ({ key: draftId, entries: [] }),
           appendHistory: async ({ entry }) => [entry]
         };
@@ -416,6 +542,12 @@ async function main() {
       await assertLayout(normalPage);
       assert.equal((await normalPage.frameLocator("#design-frame").locator("body").textContent()).trim(), "");
       assert.equal(await normalPage.locator(".document-tab").count(), 1);
+      await normalPage.evaluate(() => {
+        const file = { extension: ".html", filePath: "C:\\第二次打开.html", content: "<p>第二次打开</p>" };
+        window.openExternal([file]);
+      });
+      await normalPage.locator(".document-tab.active").getByText("第二次打开.html").waitFor();
+      assert.equal(await normalPage.locator(".document-tab").count(), 1, "应替换未编辑的启动空白页");
       await normalPage.locator("#recover-drafts").click();
       await normalPage.frameLocator("#design-frame").getByText("上一次的旧稿").waitFor();
       await normalPage.locator("#new-button").click();
@@ -423,7 +555,7 @@ async function main() {
       await assertLayout(normalPage);
       await normalContext.close();
     }
-    console.log("HTML Studio workspace UI regression tests passed (31 headings, two window sizes, autosave, zoom, 12 components, embedded images, annotations, collapsed outline, conversion dropdown, blank startup, manual recovery and save).");
+    console.log("HTML Studio workspace UI regression tests passed (direct file launch, responsive toolbar and menus, 31 headings, autosave, zoom, 12 components, embedded images, annotations, collapsed outline, conversion dropdown, blank startup, manual recovery and save).");
   } finally {
     if (browser) await browser.close();
     await new Promise((resolve) => server.close(resolve));

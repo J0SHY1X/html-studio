@@ -53,6 +53,8 @@ jobs:
           cache-dependency-path: windows/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm test
+      - name: Check the first visible Electron window
+        run: npm run test:launch
       - name: Browser workspace regressions
         run: |
           npx playwright install chromium

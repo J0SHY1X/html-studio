@@ -24,12 +24,7 @@ private enum ActiveEditorSurface {
 }
 
 struct ContentView: View {
-    @StateObject private var workspace: DocumentWorkspace
-
-    @MainActor
-    init(workspace: DocumentWorkspace? = nil) {
-        _workspace = StateObject(wrappedValue: workspace ?? DocumentWorkspace())
-    }
+    @ObservedObject var workspace: DocumentWorkspace
 
     var body: some View {
         GeometryReader { geometry in
@@ -51,6 +46,7 @@ private struct DocumentEditorView: View {
     @State private var mode: WorkspaceMode = .split
     @State private var showSidebar = true
     @State private var showError = false
+    @State private var errorMessage = ""
     @State private var showHistory = false
     @State private var showComments = false
     @State private var designEditing = true
@@ -90,7 +86,7 @@ private struct DocumentEditorView: View {
             .alert("HTML Studio", isPresented: $showError) {
                 Button("好", role: .cancel) {}
             } message: {
-                Text(document.errorMessage ?? "发生未知错误。")
+                Text(errorMessage)
             }
     }
 
@@ -164,15 +160,15 @@ private struct DocumentEditorView: View {
             .onReceive(NotificationCenter.default.publisher(for: .htmlStudioOpenDocument)) { _ in
                 openFromPanel()
             }
-            .onReceive(FileOpenRequests.shared.$pendingURLs) { urls in
-                guard !urls.isEmpty else { return }
-                // @Published emits before assigning. Drain on the next turn so an
-                // early Finder event cannot be requeued by the original setter.
+            .onReceive(workspace.$openNotices) { notices in
+                guard !notices.isEmpty else { return }
+                // Present import prompts and errors only once the editor is mounted.
                 DispatchQueue.main.async {
-                    let pending = FileOpenRequests.shared.pendingURLs
-                    FileOpenRequests.shared.pendingURLs = []
-                    synchronizeDesign(document) {
-                        pending.forEach { open($0, fromExternalRequest: true) }
+                    for notice in workspace.takeOpenNotices() {
+                        switch notice {
+                        case .importedMarkdown(let opened): offerHTMLSave(opened)
+                        case .failed(let error): present(error)
+                        }
                     }
                 }
             }
@@ -208,8 +204,17 @@ private struct DocumentEditorView: View {
                         .frame(minWidth: 190, idealWidth: 220, maxWidth: 280)
                 }
 
-                workspaceView
-                    .frame(minWidth: 360)
+                VStack(spacing: 0) {
+                    if mode != .editor && designEditing {
+                        DesignToolbar(
+                            controller: document.designController,
+                            onInsertComponent: { openComponent($0, surface: .design) }
+                        )
+                        Divider()
+                    }
+                    workspaceView
+                }
+                .frame(minWidth: 488)
                 if showComments {
                     CommentPanel(controller: document.designController, isEditable: designEditing)
                         .frame(minWidth: 210, idealWidth: 250, maxWidth: 300)
@@ -223,6 +228,9 @@ private struct DocumentEditorView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .navigationTitle(document.displayName + (document.isDirty ? " — 已修改" : ""))
+        .onChange(of: mode) { newMode in
+            if newMode != .split { activeEditorSurface = newMode == .editor ? .source : .design }
+        }
         .onChange(of: document.id) { _ in
             document.designController.setCommentsVisible(showComments)
         }
@@ -238,10 +246,7 @@ private struct DocumentEditorView: View {
             }
         }
         .onChange(of: document.previewRevision) { _ in
-            document.designController.scheduleHTMLLoad(
-                document.html,
-                baseURL: document.baseURL
-            )
+            document.designController.scheduleHTMLLoad(document.html, baseURL: document.baseURL)
         }
         .onDisappear {
             workspace.persistAllDrafts()
@@ -250,149 +255,95 @@ private struct DocumentEditorView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    showSidebar.toggle()
-                }
-            } label: {
-                Image(systemName: showSidebar ? "sidebar.left" : "sidebar.leading")
+        ViewThatFits(in: .horizontal) {
+            headerActions(compact: false)
+            headerActions(compact: true)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 48)
+        .background(.bar)
+    }
+
+    private func headerActions(compact: Bool) -> some View {
+        HStack(spacing: 3) {
+            StudioButton("大纲", icon: "sidebar.left", iconOnly: compact, selected: showSidebar,
+                         help: showSidebar ? "向左折叠大纲" : "展开大纲") {
+                showSidebar.toggle()
             }
-            .accessibilityLabel(showSidebar ? "向左折叠大纲" : "展开大纲")
-            .help(showSidebar ? "向左折叠大纲" : "展开大纲")
-
-            Divider()
-                .frame(height: 20)
-
-            Button {
+            StudioDivider()
+            StudioButton("新建", icon: "doc.badge.plus", help: "新建 HTML（⌘N）") {
                 newDocumentAfterDesignSync()
-            } label: {
-                Label("新建", systemImage: "doc.badge.plus")
             }
-
-            Button(action: openFromPanel) {
-                Label("打开", systemImage: "folder")
-            }
-
-            Button {
+            StudioButton("打开", icon: "folder", help: "打开文件（⌘O）", action: openFromPanel)
+            StudioButton("保存", icon: "square.and.arrow.down", primary: true, help: "保存（⌘S）") {
                 saveAfterDesignSync(document)
-            } label: {
-                Label("保存", systemImage: "square.and.arrow.down")
             }
-
-            Menu {
-                ForEach(AutoSaveInterval.allCases) { interval in
-                    Button {
-                        configureAutoSave(interval)
-                    } label: {
-                        if interval.rawValue == autoSaveSeconds {
-                            Label(interval.title, systemImage: "checkmark")
-                        } else {
-                            Text(interval.title)
-                        }
-                    }
-                }
-            } label: {
-                Label(
-                    "自动保存：\(AutoSaveInterval.from(seconds: autoSaveSeconds).title)",
-                    systemImage: autoSaveSeconds > 0 ? "clock.badge.checkmark" : "clock"
-                )
+            StudioDivider()
+            StudioButton("撤销", icon: "arrow.uturn.backward", iconOnly: compact, help: "撤销（⌘Z）", action: performUndo)
+            StudioButton("重做", icon: "arrow.uturn.forward", iconOnly: compact, help: "重做（⇧⌘Z）", action: performRedo)
+            StudioDivider()
+            StudioButton("组件", icon: "plus.square.on.square", help: "插入链接、按钮、图片等组件") {
+                openComponent(.link)
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("定时写回已保存的 HTML；未命名文档会先要求另存")
-
-            Divider()
-                .frame(height: 20)
-
-            Button(action: performUndo) {
-                Label("撤销", systemImage: "arrow.uturn.backward")
-            }
-            .help("撤销当前编辑区域的上一步操作（⌘Z）")
-
-            Button(action: performRedo) {
-                Label("重做", systemImage: "arrow.uturn.forward")
-            }
-            .help("重做当前编辑区域的下一步操作（⇧⌘Z）")
-
-            Button { openComponent(.link) } label: {
-                Label("组件", systemImage: "plus.square.on.square")
-            }
-            .help("插入链接、按钮、图片、卡片等常用组件")
-
-            Button {
+            .disabled(!designEditing && mode != .editor && activeEditorSurface == .design)
+            StudioButton("查找", icon: "magnifyingglass", iconOnly: compact, help: "查找（⌘F）") {
                 openFindBar(replacing: false)
-            } label: {
-                Label("查找", systemImage: "magnifyingglass")
             }
-            .help("在当前编辑区域查找（⌘F）")
-
-            Button {
+            StudioButton("批注", icon: "text.bubble", selected: showComments, help: "显示或隐藏批注与文字标记") {
                 showComments.toggle()
                 document.designController.setCommentsVisible(showComments)
-            } label: { Label("批注", systemImage: "text.bubble") }
-            .help("显示或隐藏批注与文字标记")
-
-            Spacer()
-
-            Picker("工作区", selection: $mode) {
+            }
+            Spacer(minLength: 8)
+            Picker("工作区", selection: Binding(get: { mode }, set: { next in
+                document.synchronizeDesign { mode = next }
+            })) {
                 ForEach(WorkspaceMode.allCases) { item in
                     Text(item.rawValue).tag(item)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 180)
-
-            Spacer()
-
-            Button {
+            .frame(width: compact ? 156 : 180)
+            Spacer(minLength: 8)
+            StudioButton("历史", icon: "clock.arrow.circlepath", iconOnly: compact, help: "修改历史（⌥⌘H）") {
                 showHistory = true
-            } label: {
-                Label("修改历史", systemImage: "clock.arrow.circlepath")
             }
-            .help("查看、导出或恢复修改日志")
-
-            Button(action: printDocument) {
-                Label(
-                    isPreparingPrint ? "准备打印" : "打印",
-                    systemImage: "printer"
-                )
-            }
-            .disabled(isPreparingPrint)
-            .help("打开系统打印对话框（⌘P）")
-
+            StudioButton("打印", icon: "printer", iconOnly: compact, help: isPreparingPrint ? "准备打印" : "打印（⌘P）", action: { synchronizeDesign(document, completion: printDocument) })
+                .disabled(isPreparingPrint)
+            StudioDivider()
             Menu {
-                Button("导出 Markdown…", action: exportMarkdown)
-                Button("导出 Word (.docx)…", action: exportDOCX)
-                Button("导出 PDF…", action: exportPDF)
+                Button("Markdown (.md)…", action: { synchronizeDesign(document, completion: exportMarkdown) })
+                Button("Word (.docx)…", action: { synchronizeDesign(document, completion: exportDOCX) })
+                Button("PDF (.pdf)…", action: { synchronizeDesign(document, completion: exportPDF) })
             } label: {
                 Label("转换", systemImage: "arrow.triangle.2.circlepath")
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
+            .padding(.horizontal, 5)
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 12)
-        .frame(height: 44)
-        .background(.bar)
+        .lineLimit(1)
     }
 
     private var tabBar: some View {
         HStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(workspace.documents) { item in
-                        DocumentTabItem(
-                            document: item,
-                            isSelected: item.id == workspace.selectedDocumentID,
-                            onSelect: { selectAfterDesignSync(item) },
-                            onClose: { requestClose(item) }
-                        )
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(workspace.documents) { item in
+                            DocumentTabItem(
+                                document: item,
+                                isSelected: item.id == workspace.selectedDocumentID,
+                                onSelect: { selectAfterDesignSync(item) },
+                                onClose: { requestClose(item) }
+                            )
+                        }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                .onAppear { reader.scrollTo(workspace.selectedDocumentID) }
+                .onChange(of: workspace.selectedDocumentID) { reader.scrollTo($0) }
             }
 
             Divider()
@@ -510,6 +461,8 @@ private struct DocumentEditorView: View {
                 Label(document.displayName, systemImage: "chevron.left.forwardslash.chevron.right")
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(2)
+                    .truncationMode(.middle)
+                    .help(document.displayName)
 
                 if let url = document.fileURL {
                     Text(url.deletingLastPathComponent().path)
@@ -610,16 +563,16 @@ private struct DocumentEditorView: View {
         case .split:
             HSplitView {
                 editorPane
-                    .frame(minWidth: 340)
+                    .frame(minWidth: 180)
                 previewPane
-                    .frame(minWidth: 340)
+                    .frame(minWidth: 260)
             }
         }
     }
 
     private var editorPane: some View {
         VStack(spacing: 0) {
-            paneTitle("HTML", icon: "chevron.left.forwardslash.chevron.right")
+            paneTitle("HTML 源码", icon: "chevron.left.forwardslash.chevron.right")
             Divider()
             CodeEditor(text: Binding(
                 get: { document.html },
@@ -633,12 +586,7 @@ private struct DocumentEditorView: View {
 
     private var previewPane: some View {
         VStack(spacing: 0) {
-            DesignToolbar(
-                controller: document.designController,
-                isEditable: $designEditing,
-                onInsertComponent: { openComponent($0, surface: .design) }
-            )
-
+            PreviewHeading(controller: document.designController, isEditable: $designEditing)
             Divider()
 
             HTMLPreview(
@@ -670,7 +618,7 @@ private struct DocumentEditorView: View {
         }
         .foregroundStyle(.secondary)
         .padding(.horizontal, 10)
-        .frame(height: 30)
+        .frame(height: 32)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -831,6 +779,28 @@ private struct DocumentEditorView: View {
                     : (document.fileURL == nil ? "新文档" : "已保存")
             )
 
+            Menu {
+                ForEach(AutoSaveInterval.allCases) { interval in
+                    Button {
+                        configureAutoSave(interval)
+                    } label: {
+                        if interval.rawValue == autoSaveSeconds {
+                            Label(interval.title, systemImage: "checkmark")
+                        } else {
+                            Text(interval.title)
+                        }
+                    }
+                }
+            } label: {
+                Label(
+                    "自动保存：\(AutoSaveInterval.from(seconds: autoSaveSeconds).title)",
+                    systemImage: autoSaveSeconds > 0 ? "clock.badge.checkmark" : "clock"
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("定时写回已保存的 HTML；未命名文档会先要求另存")
+
             Spacer()
 
             Text("\(workspace.documents.count) 个标签页")
@@ -838,15 +808,15 @@ private struct DocumentEditorView: View {
             Text("\(document.lineCount) 行")
             Text("\(document.characterCount) 字符")
             Text("UTF-8")
-            Text("自动保存：\(AutoSaveInterval.from(seconds: autoSaveSeconds).title)")
             Divider().frame(height: 14)
             PageZoomControls(controller: document.designController)
                 .disabled(mode == .editor)
         }
-        .font(.caption2)
+        .font(.caption)
+        .lineLimit(1)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
-        .frame(height: 24)
+        .frame(height: 26)
         .background(.bar)
     }
 
@@ -870,23 +840,16 @@ private struct DocumentEditorView: View {
             UTType(filenameExtension: "docx") ?? .data
         ]
         guard panel.runModal() == .OK else { return }
-        panel.urls.forEach { open($0) }
+        workspace.openFiles(panel.urls)
     }
 
-    private func open(_ url: URL, fromExternalRequest: Bool = false) {
-        do {
-            let opened = try workspace.open(url, fromExternalRequest: fromExternalRequest)
-            if ["md", "markdown"].contains(url.pathExtension.lowercased()) {
-                let alert = NSAlert()
-                alert.messageText = "是否将转换后的文档另存为 HTML？"
-                alert.informativeText = "表格和页面样式将随 HTML 一起保存，原 Markdown 文件保持不变。"
-                alert.addButton(withTitle: "另存为 HTML")
-                alert.addButton(withTitle: "稍后保存")
-                if alert.runModal() == .alertFirstButtonReturn { _ = saveAs(opened) }
-            }
-        } catch {
-            present(error)
-        }
+    private func offerHTMLSave(_ opened: EditorDocument) {
+        let alert = NSAlert()
+        alert.messageText = "是否将转换后的文档另存为 HTML？"
+        alert.informativeText = "表格和页面样式将随 HTML 一起保存，原 Markdown 文件保持不变。"
+        alert.addButton(withTitle: "另存为 HTML")
+        alert.addButton(withTitle: "稍后保存")
+        if alert.runModal() == .alertFirstButtonReturn { _ = saveAs(opened) }
     }
 
     private func requestClose(_ target: EditorDocument) {
@@ -1064,23 +1027,8 @@ private struct DocumentEditorView: View {
         }
     }
 
-    private func synchronizeDesign(
-        _ target: EditorDocument,
-        completion: @escaping () -> Void
-    ) {
-        guard
-            target.designController.isReady,
-            target.designController.hasUnsynchronizedChanges
-        else {
-            completion()
-            return
-        }
-        target.designController.flushHTML { html, action in
-            if let html {
-                target.updateHTMLFromDesign(html, action: action)
-            }
-            completion()
-        }
+    private func synchronizeDesign(_ target: EditorDocument, completion: @escaping () -> Void) {
+        target.synchronizeDesign(completion: completion)
     }
 
     private func saveAs(_ target: EditorDocument) -> Bool {
@@ -1205,7 +1153,7 @@ private struct DocumentEditorView: View {
     }
 
     private func present(_ error: Error) {
-        document.errorMessage = error.localizedDescription
+        errorMessage = error.localizedDescription
         showError = true
     }
 }
@@ -1224,6 +1172,8 @@ private struct DocumentTabItem: View {
                         .font(.system(size: 10))
                     Text(document.displayName)
                         .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 230, alignment: .leading)
                     if document.isDirty {
                         Circle()
                             .fill(Color.orange)
@@ -1243,6 +1193,7 @@ private struct DocumentTabItem: View {
             }
             .buttonStyle(.plain)
             .help("关闭标签页")
+            .accessibilityLabel("关闭标签页")
             .padding(.trailing, 5)
         }
         .font(.caption)

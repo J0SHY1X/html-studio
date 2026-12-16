@@ -27,6 +27,13 @@ HTML Studio Windows 版是一个面向 Windows 10/11 x64 的 HTML 源码与所�
 - 在当前源码或可视化页面中查找和替换，支持循环定位与大小写匹配
 - 可选定时自动保存，并在关闭标签页、窗口或应用时保护未保存内容
 
+## 0.3.18 更新
+
+- 从资源管理器打开文件时，窗口在所选 HTML 准备好后才显示。启动期间再次打开的文件也会进入同一窗口。单独启动应用仍会新建空白页，已编辑的草稿会保留在原标签。
+- 顶部依次排列文件操作、撤销与重做、组件、查找和批注。右侧可切换源码、分屏和预览，或查看历史、打印和转换格式。
+- 可视化工具按文字、段落和插入操作分组。窄窗口会收起部分文字标签，并将对齐、列表命令放入下拉菜单。将指针移到图标上可查看操作名称。
+- 点击底部状态栏的“自动保存”更改保存间隔，右下角调整页面缩放比例。
+
 ## 0.3.17 更新
 
 - 顶部新增自动保存菜单，可选择关闭（默认）、每 30 秒、每 1 分钟、每 3 分钟或每 5 分钟。
@@ -79,7 +86,7 @@ HTML Studio Windows 版是一个面向 Windows 10/11 x64 的 HTML 源码与所�
 - 页面和源码右键菜单贴近点击位置，较长菜单在可用空间内滚动；Esc 可退出全屏。
 - Markdown 表格转换为带边框、表头和列对齐的 HTML 表格；导入后可选择立即另存为 HTML 或稍后保存。
 
-回归测试：`npm test`。界面测试使用 Playwright：先运行 `npx playwright install chromium`，再运行 `npm run test:ui`；也可设置 `PLAYWRIGHT_BROWSER_CHANNEL=chrome` 使用本机 Chrome。
+运行 `npm test` 执行回归测试，运行 `npm run test:launch` 检查首次显示的 Electron 窗口。界面测试先运行 `npx playwright install chromium`，再运行 `npm run test:ui`；也可设置 `PLAYWRIGHT_BROWSER_CHANNEL=chrome` 使用本机 Chrome。
 
 ## 0.3.10 更新
 

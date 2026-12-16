@@ -22,25 +22,28 @@ extension Notification.Name {
 }
 
 @MainActor
-final class FileOpenRequests: ObservableObject {
-    static let shared = FileOpenRequests()
-    @Published var pendingURLs: [URL] = []
-    @Published var didFinishLaunching = false
-    private(set) var launchedWithFiles = false
-
-    func enqueue(_ urls: [URL]) {
-        launchedWithFiles = true
-        pendingURLs.append(contentsOf: urls)
-    }
-}
-
-@MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+    @Published private(set) var workspace: DocumentWorkspace?
+    weak var editorWindow: NSWindow?
     private var escapeMonitor: Any?
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        // Finder can deliver this before the SwiftUI view subscribes.
-        FileOpenRequests.shared.enqueue(urls)
+        guard !urls.isEmpty else { return }
+        if let workspace {
+            workspace.activeDocument.synchronizeDesign {
+                workspace.openFiles(urls)
+                // A second Finder open can arrive while the editor is hidden or minimized.
+                DispatchQueue.main.async {
+                    guard let window = self.editorWindow else { return }
+                    if application.isHidden { application.unhide(nil) }
+                    if window.isMiniaturized { window.deminiaturize(nil) }
+                    window.makeKeyAndOrderFront(nil)
+                }
+            }
+        } else {
+            // The first published workspace already contains the Finder selection.
+            workspace = DocumentWorkspace(opening: urls)
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -53,7 +56,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return event
         }
         DispatchQueue.main.async {
-            FileOpenRequests.shared.didFinishLaunching = true
+            // AppKit delivers the launch Apple event before the first normal run-loop turn.
+            if self.workspace == nil { self.workspace = DocumentWorkspace() }
         }
     }
 
@@ -76,16 +80,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+struct LaunchView: View {
+    @ObservedObject var delegate: AppDelegate
+
+    var body: some View {
+        Group {
+            if let workspace = delegate.workspace {
+                ContentView(workspace: workspace)
+            } else {
+                Color.clear
+            }
+        }
+        .frame(minWidth: 900, minHeight: 600)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LaunchVisibility(ready: delegate.workspace != nil, delegate: delegate))
+    }
+}
+
+// SwiftUI can attach the scene before the launch event reaches the delegate.
+// Keep its title bar and content off screen together until the workspace exists.
+struct LaunchVisibility: NSViewRepresentable {
+    let ready: Bool
+    let delegate: AppDelegate
+
+    final class Gate: NSView {
+        weak var delegate: AppDelegate?
+        var ready = false { didSet { applyVisibility() } }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyVisibility()
+        }
+        private func applyVisibility() {
+            guard let window else { return }
+            delegate?.editorWindow = window
+            window.alphaValue = ready ? 1 : 0
+        }
+    }
+
+    func makeNSView(context: Context) -> Gate {
+        let view = Gate()
+        view.delegate = delegate
+        return view
+    }
+    func updateNSView(_ view: Gate, context: Context) { view.ready = ready }
+}
+
 @main
 struct HTMLStudioApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup {
-            ContentView()
-                .frame(minWidth: 900, minHeight: 600)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Window("HTML Studio", id: "editor") {
+            LaunchView(delegate: appDelegate)
         }
+        .defaultSize(width: 1280, height: 800)
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified)
         .commands {

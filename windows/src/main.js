@@ -67,7 +67,7 @@ app.on("open-file", (event, filePath) => {
 
 app.on("second-instance", (_event, argumentsList, workingDirectory) => {
   enqueueExternalFiles(filePathsFromArguments(argumentsList.slice(1), workingDirectory));
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  if (rendererReady && mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
@@ -386,6 +386,7 @@ function createWindow() {
   windowCloseApproved = false;
   windowCloseRequestPending = false;
   mainWindow = new BrowserWindow({
+    show: false,
     width: 1480,
     height: 900,
     minWidth: 980,
@@ -414,13 +415,30 @@ function createWindow() {
     windowCloseRequestPending = true;
     mainWindow.webContents.send("window-close-requested");
   });
-  mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
+  const window = mainWindow;
+  function startupFailed(message) {
+    if (window !== mainWindow || window.isDestroyed() || rendererReady) return;
+    dialog.showErrorBox("HTML Studio 无法启动", message);
+    window.destroy();
+  }
+  window.webContents.on("render-process-gone", (_event, details) => startupFailed(details.reason));
+  window.loadFile(path.join(__dirname, "renderer", "index.html")).catch(error => startupFailed(error.message));
 }
 
 ipcMain.handle("file:startup", async () => {
   const paths = [...new Set(pendingFilePaths.splice(0))];
-  rendererReady = true;
   return { externalLaunch: paths.length > 0, files: await readDocumentFiles(paths) };
+});
+
+// A second instance may arrive while the renderer is loading history or painting.
+// Drain it before revealing the first frame, then switch to normal live delivery.
+ipcMain.handle("window:ready", async (event) => {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents || rendererReady) return [];
+  const paths = [...new Set(pendingFilePaths.splice(0))];
+  if (paths.length) return readDocumentFiles(paths);
+  rendererReady = true;
+  mainWindow.show();
+  return [];
 });
 
 ipcMain.handle("file:confirmMarkdownImport", async (_event, name) => {

@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("htmlStudioAPI", {
   openFile: () => ipcRenderer.invoke("file:open"),
+  showWhenReady: () => ipcRenderer.invoke("window:ready"),
   startupFiles: () => ipcRenderer.invoke("file:startup"),
   confirmMarkdownImport: (name) => ipcRenderer.invoke("file:confirmMarkdownImport", name),
   onOpenFiles: (callback) => {

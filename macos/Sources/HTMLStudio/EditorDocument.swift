@@ -34,7 +34,6 @@ final class EditorDocument: ObservableObject, Identifiable {
     @Published private(set) var fileURL: URL?
     @Published private(set) var importedSourceURL: URL?
     @Published private(set) var isDirty = false
-    @Published var errorMessage: String?
     @Published private(set) var lastSavedAt: Date?
     @Published private(set) var previewRevision = 0
     @Published private(set) var changeLogEntries: [ChangeLogEntry] = []
@@ -57,7 +56,8 @@ final class EditorDocument: ObservableObject, Identifiable {
         conversionService: ConversionService = .shared,
         draftStore: DraftStore = .shared,
         historyStore: ChangeLogStore = .shared,
-        restoreDraft: Bool = false
+        restoreDraft: Bool = false,
+        openingFile: Bool = false
     ) {
         let identifier = UUID()
         id = identifier
@@ -80,6 +80,8 @@ final class EditorDocument: ObservableObject, Identifiable {
             savedHTML = Self.starterHTML
         }
 
+        // open(_:) loads the file's own history. Never create an untitled log for it.
+        if openingFile { return }
         historyKey = historyStore.key(for: fileURL, fallback: draftIdentifier)
         updateDocumentAnalysisImmediately()
         changeLogEntries = historyStore.entries(for: historyKey)
@@ -126,6 +128,17 @@ final class EditorDocument: ObservableObject, Identifiable {
             action: action,
             source: "页面"
         )
+    }
+
+    func synchronizeDesign(completion: @escaping () -> Void) {
+        guard designController.isReady, designController.hasUnsynchronizedChanges else {
+            completion()
+            return
+        }
+        designController.flushHTML { html, action in
+            if let html { self.updateHTMLFromDesign(html, action: action) }
+            completion()
+        }
     }
 
     func markDesignDirty() {

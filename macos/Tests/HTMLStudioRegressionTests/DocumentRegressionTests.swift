@@ -21,6 +21,61 @@ struct DocumentRegressionTests {
         try body(DocumentWorkspace(draftStore: drafts, historyStore: history), drafts, root)
     }
 
+    @Test @MainActor
+    func finderLaunchPublishesOnlySelectedFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("项目资料 1.html")
+        let second = root.appendingPathComponent("第二份.HTM")
+        try "<h1>项目资料</h1>".write(to: first, atomically: true, encoding: .utf8)
+        try "<h1>第二份</h1>".write(to: second, atomically: true, encoding: .utf8)
+        let workspace = DocumentWorkspace(opening: [first, first, second],
+            draftStore: DraftStore(supportDirectory: root), historyStore: ChangeLogStore(supportDirectory: root))
+        #expect(workspace.documents.map(\.fileURL) == [first, second])
+        #expect(workspace.activeDocument.fileURL == second)
+        #expect(workspace.activeDocument.outlineItems.first?.title == "第二份")
+        #expect(workspace.documents.allSatisfy { $0.changeLogEntries.map(\.action) == ["打开 HTML 文件"] })
+        // The history store writes asynchronously on its serial persistence queue.
+        let directory = root.appendingPathComponent("HTMLStudio/History").path
+        var logs: [String] = []
+        for _ in 0..<100 {
+            logs = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+            if logs.filter({ $0.hasSuffix(".json") }).count >= 2 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(logs.filter { $0.hasSuffix(".json") }.count == 2)
+        #expect(!logs.contains { $0.hasPrefix("untitled-") })
+        let original = workspace.activeDocument
+        original.updateHTML("<p>修改保留</p>")
+        workspace.openFiles([first, second])
+        #expect(workspace.documents.count == 2)
+        #expect(workspace.activeDocument === original)
+        #expect(workspace.activeDocument.html == "<p>修改保留</p>")
+    }
+
+    @Test @MainActor
+    func launchWindowStaysHiddenUntilReadyAndFailedFilesDoNotDisplaceEdits() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let gate = LaunchVisibility.Gate()
+        window.contentView = gate
+        #expect(window.alphaValue == 0)
+        gate.ready = true
+        #expect(window.alphaValue == 1)
+        try withWorkspace { workspace, _, root in
+            let edited = workspace.activeDocument
+            edited.updateHTML("<p>未保存的编辑</p>")
+            workspace.openFiles([root.appendingPathComponent("不存在.html")])
+            #expect(workspace.activeDocument === edited)
+            #expect(workspace.takeOpenNotices().count == 1)
+            #expect(workspace.takeOpenNotices().isEmpty)
+        }
+    }
+
     @Test
     func testNewDocumentIsBlank() async throws {
         try await MainActor.run {
@@ -41,7 +96,7 @@ struct DocumentRegressionTests {
                 drafts.save(identifier: UUID(), html: "<p>旧草稿</p>", filePath: root.appendingPathComponent("old.html").path, isDirty: true)
                 let target = root.appendingPathComponent("selected.html")
                 try "<h1>选中文件</h1>".write(to: target, atomically: true, encoding: .utf8)
-                let opened = try workspace.open(target, fromExternalRequest: true)
+                let opened = try workspace.open(target)
                 #expect(workspace.documents.count == 1)
                 #expect(workspace.activeDocument === opened)
                 #expect(opened.html == "<h1>选中文件</h1>")
@@ -59,7 +114,7 @@ struct DocumentRegressionTests {
                 #expect(workspace.activeDocument.html == EditorDocument.starterHTML)
                 let target = root.appendingPathComponent("selected.html")
                 try "<h1>指定文件</h1>".write(to: target, atomically: true, encoding: .utf8)
-                try workspace.open(target, fromExternalRequest: true)
+                try workspace.open(target)
                 #expect(workspace.documents.count == 1)
                 #expect(drafts.restoreLatest()?.html == "<p>旧草稿</p>")
             }
@@ -88,7 +143,7 @@ struct DocumentRegressionTests {
                 let target = root.appendingPathComponent("selected.html")
                 try "<h1>磁盘文件</h1>".write(to: target, atomically: true, encoding: .utf8)
                 drafts.save(identifier: UUID(), html: "<p>此文件的旧草稿</p>", filePath: target.path, isDirty: true)
-                let opened = try workspace.open(target, fromExternalRequest: true)
+                let opened = try workspace.open(target)
                 #expect(workspace.documents.count == 1)
                 #expect(opened.html == "<h1>磁盘文件</h1>")
                 #expect(drafts.restoreLatest()?.html == "<p>此文件的旧草稿</p>")
@@ -213,6 +268,10 @@ struct DocumentRegressionTests {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         #expect((try await webView.evaluateJavaScript("document.querySelectorAll('h2').length")) as? Int == 31)
+        let canvas = try #require(webView.underPageBackgroundColor?.usingColorSpace(.sRGB))
+        #expect(canvas.redComponent == 1 && canvas.greenComponent == 1 && canvas.blueComponent == 1)
+        #expect(canvas.alphaComponent == 1)
+        #expect((try await webView.evaluateJavaScript("document.body.style.backgroundColor")) as? String == "")
         workspace.activeDocument.designController.scrollToHeading(at: 30)
         var scrollY = 0.0
         for _ in 0..<40 {
@@ -221,6 +280,7 @@ struct DocumentRegressionTests {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         #expect(scrollY > 1000)
+        checkLayout(NSSize(width: 900, height: 600))
         checkLayout(NSSize(width: 1000, height: 640))
         var scrollViews = descendants(host).compactMap { $0 as? NSScrollView }
         for _ in 0..<40 {

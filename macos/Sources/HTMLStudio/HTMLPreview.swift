@@ -37,7 +37,9 @@ struct HTMLPreview: NSViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
-        webView.setValue(false, forKey: "drawsBackground")
+        // Keep unstyled HTML legible in dark mode without injecting a style
+        // that would override the document's own background or be saved to disk.
+        webView.underPageBackgroundColor = .white
         DispatchQueue.main.async {
             Self.configureScrollers(in: webView)
         }

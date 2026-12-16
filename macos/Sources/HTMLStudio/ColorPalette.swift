@@ -44,7 +44,7 @@ enum EditorColorPalette {
 
 struct SimpleColorPaletteButton: View {
     let title: String
-    let systemImage: String
+    let showLabel: Bool
     let paletteID: String
     let colors: [EditorPaletteColor]
     let initialColor: String
@@ -53,12 +53,10 @@ struct SimpleColorPaletteButton: View {
 
     @State private var isPresented = false
     @State private var selectedColor: String
-    @State private var customColors: [String] = []
-    @StateObject private var colorPanel = EditorColorPanelRelay()
 
     init(
         title: String,
-        systemImage: String,
+        showLabel: Bool,
         paletteID: String,
         colors: [EditorPaletteColor],
         initialColor: String,
@@ -66,7 +64,7 @@ struct SimpleColorPaletteButton: View {
         onApply: @escaping (String?) -> Void
     ) {
         self.title = title
-        self.systemImage = systemImage
+        self.showLabel = showLabel
         self.paletteID = paletteID
         self.colors = colors
         self.initialColor = initialColor
@@ -76,61 +74,84 @@ struct SimpleColorPaletteButton: View {
     }
 
     var body: some View {
-        Button {
-            customColors = EditorCustomColors.values(for: paletteID)
-            isPresented.toggle()
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: systemImage)
-                Text(title)
-                swatch(selectedColor)
+        Button { isPresented.toggle() } label: {
+            HStack(spacing: 4) {
+                VStack(spacing: 1) {
+                    Text("A").font(.system(size: 14, weight: .semibold))
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Color(hexString: selectedColor) ?? .clear)
+                        .frame(width: 17, height: 4)
+                }
+                if showLabel { Text(title).font(.system(size: 13, weight: .medium)) }
             }
+            .padding(.horizontal, 6)
+            .frame(minWidth: 30, minHeight: 30)
+            .contentShape(Rectangle())
         }
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(.headline)
-                Text("点选后立即应用；可继续尝试其他颜色。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            ColorPalettePanel(title: title, paletteID: paletteID, colors: colors, clearTitle: clearTitle,
+                              selectedColor: $selectedColor, onApply: onApply)
+        }
+        .accessibilityLabel(title)
+        .help("打开\(title)标准色面板")
+    }
+}
 
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.fixed(34), spacing: 8), count: 5),
-                    spacing: 8
-                ) {
-                    ForEach(colors) { color in
-                        colorButton(color.hex, help: color.name)
-                    }
-                    ForEach(customColors, id: \.self) { hex in
-                        colorButton(hex, help: "自定义颜色 \(hex)")
-                    }
+struct ColorPalettePanel: View {
+    let title: String
+    let paletteID: String
+    let colors: [EditorPaletteColor]
+    let clearTitle: String?
+    @Binding var selectedColor: String
+    let onApply: (String?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var customColors: [String] = []
+    @StateObject private var colorPanel = EditorColorPanelRelay()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.headline)
+            Text("点选后立即应用，可继续尝试其他颜色。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.fixed(34), spacing: 8), count: 5),
+                spacing: 8
+            ) {
+                ForEach(colors) { color in
+                    colorButton(color.hex, help: color.name)
                 }
-
-                Divider()
-
-                HStack {
-                    if let clearTitle {
-                        Button(clearTitle) {
-                            selectedColor = "transparent"
-                            onApply(nil)
-                        }
-                    }
-                    Button("更多颜色…") {
-                        colorPanel.show(initialHex: selectedColor) { hex in
-                            selectedColor = hex
-                            EditorCustomColors.add(hex, for: paletteID)
-                            customColors = EditorCustomColors.values(for: paletteID)
-                            onApply(hex)
-                        }
-                    }
-                    Spacer()
-                    Button("完成") { isPresented = false }
-                        .keyboardShortcut(.defaultAction)
+                ForEach(customColors, id: \.self) { hex in
+                    colorButton(hex, help: "自定义颜色 \(hex)")
                 }
             }
-            .padding(14)
-            .frame(width: 250)
+
+            Divider()
+
+            HStack {
+                if let clearTitle {
+                    Button(clearTitle) {
+                        selectedColor = "transparent"
+                        onApply(nil)
+                    }
+                }
+                Button("更多颜色…") {
+                    colorPanel.show(initialHex: selectedColor) { hex in
+                        selectedColor = hex
+                        EditorCustomColors.add(hex, for: paletteID)
+                        customColors = EditorCustomColors.values(for: paletteID)
+                        onApply(hex)
+                    }
+                }
+                Spacer()
+                Button("完成") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
         }
-        .help("打开\(title)标准色面板")
+        .padding(14)
+        .frame(width: 286)
+        .onAppear { customColors = EditorCustomColors.values(for: paletteID) }
     }
 
     private func colorButton(_ hex: String, help: String) -> some View {
@@ -230,7 +251,7 @@ private extension NSColor {
     }
 }
 
-private extension Color {
+extension Color {
     init?(hexString: String) {
         guard let color = NSColor(hexString: hexString) else { return nil }
         self.init(nsColor: color)
